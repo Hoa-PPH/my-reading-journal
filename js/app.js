@@ -12,13 +12,18 @@ const link = (text, href, cls = "btn") => el("a", { className: cls, href, textCo
 const sel = (vals, label, cur) => { const s = el("select", {}, vals.map(v => el("option", { value: v, textContent: label(v) }))); s.value = cur; return s; };
 const field = (key, input) => el("label", {}, el("span", { textContent: t(key) }), input);
 const withTimeout = (p, ms = 15000) => Promise.race([p, new Promise(res => setTimeout(() => res({ error: { message: t("timeout") } }), ms))]);
-const SVGNS = "http://www.w3.org/2000/svg";
-const sv = (tag, attrs = {}, ...kids) => { const e = document.createElementNS(SVGNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.append(...kids.flat().filter(x => x != null)); return e; };
 const HUES = [174, 186, 340, 350, 26, 34]; // chỉ dùng tông lam ngọc, hồng, nâu
 const hue = s => HUES[[...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
 const norm = x => (x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase();
 const fmtDate = iso => new Date(iso).toLocaleDateString(getLang() === "vi" ? "vi-VN" : "en-GB");
 const pctOf = s => s.status === "done" ? 100 : s.total_pages ? Math.min(100, Math.round(100 * (s.current_page || 0) / s.total_pages)) : null;
+
+// Lấy tiêu đề ghi chép (nếu ghi chép cũ chưa có title thì lấy dòng đầu của reflection làm tiêu đề hiển thị)
+const noteTitleOf = n => {
+  if (n.title && n.title.trim()) return n.title.trim();
+  const firstLine = (n.reflection || "").split("\n").map(l => l.replace(/^#+\s*|[*>-]/g, "").trim()).find(Boolean);
+  return firstLine ? (firstLine.length > 72 ? firstLine.slice(0, 72) + "…" : firstLine) : t("untitledNote");
+};
 
 let lq = "", nkind = "all", query = "", sortBy = "updated", filter = "all", sync_state = { state: "signed-out", message: "" };
 
@@ -52,39 +57,45 @@ function md(text) {
 
 async function composer({ sourceId = null, after = render, note = null } = {}) {
   const sources = (await list("sources")).sort((a, b) => (b.status === "reading") - (a.status === "reading") || byUpdated(a, b));
-  const d = note ? { text: note.reflection, quote: note.quote, page: note.page, kind: note.kind, source_id: note.source_id, pi: /^p\d+$/.test(note.prompt_key || "") ? +note.prompt_key.slice(1) : null } : loadDraft(), ids = new Set(sources.map(s => s.id));
+  const d = note ? { title: note.title || "", text: note.reflection, quote: note.quote, page: note.page, kind: note.kind, source_id: note.source_id, pi: /^p\d+$/.test(note.prompt_key || "") ? +note.prompt_key.slice(1) : null } : loadDraft(), ids = new Set(sources.map(s => s.id));
   let kind = KINDS.includes(d.kind) ? d.kind : "insight", pi = Number.isInteger(d.pi) ? d.pi : pickPrompt(-1);
   const first = [sourceId, d.source_id, localStorage.getItem("rj-last-source"), sources.find(s => s.status === "reading")?.id].find(x => x && ids.has(x)) ?? "";
   const q = el("p", { className: "q", textContent: PROMPTS[getLang()][pi] });
+  const titleInp = el("input", { type: "text", maxLength: 200, value: d.title || "", placeholder: t("noteTitlePh"), style: "width:100%;margin-bottom:8px;font-weight:600" });
+  titleInp.setAttribute("aria-label", t("noteTitlePh"));
   const text = el("textarea", { rows: 4, value: d.text || "", placeholder: t("notePh") }); text.setAttribute("aria-label", t("notePh"));
   const quote = el("textarea", { rows: 2, value: d.quote || "", placeholder: t("quoteLbl") });
   const page = el("input", { type: "number", min: 0, value: d.page || "", placeholder: t("pageLbl") });
   const src = el("select", {}, [el("option", { value: "", textContent: t("inbox") }), ...sources.map(s => el("option", { value: s.id, textContent: s.title }))]); src.value = first;
   const info = el("small", { className: "mut" });
-  const persist = () => { if (note) return; saveDraft({ text: text.value, quote: quote.value, page: page.value, kind, source_id: src.value, pi }); info.textContent = t("draftSaved"); };
+  const persist = () => { if (note) return; saveDraft({ title: titleInp.value, text: text.value, quote: quote.value, page: page.value, kind, source_id: src.value, pi }); info.textContent = t("draftSaved"); };
   const chips = el("div", { className: "seg" }, KINDS.map(k => btn(t("kind." + k), () => { kind = k; chips.querySelectorAll(".chip").forEach((c, i) => c.classList.toggle("on", KINDS[i] === k)); persist(); }, "chip" + (k === kind ? " on" : ""))));
-  [text, quote, page].forEach(x => x.oninput = persist); src.onchange = persist;
+  [titleInp, text, quote, page].forEach(x => x.oninput = persist); src.onchange = persist;
   const submit = async () => {
     const reflection = text.value.trim();
     if (!reflection) { info.textContent = t("needText"); text.focus(); return; }
-    await save("notes", { ...(note || {}), source_id: src.value || null, kind, reflection, quote: quote.value.trim() || null, page: page.value === "" ? null : Math.max(0, parseInt(page.value, 10) || 0), prompt_key: note ? note.prompt_key : "p" + pi });
+    const title = titleInp.value.trim() || null;
+    await save("notes", { ...(note || {}), source_id: src.value || null, kind, title, reflection, quote: quote.value.trim() || null, page: page.value === "" ? null : Math.max(0, parseInt(page.value, 10) || 0), prompt_key: note ? note.prompt_key : "p" + pi });
     if (!note) { localStorage.setItem("rj-last-source", src.value); localStorage.removeItem(DRAFT); }
     after();
   };
+  titleInp.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); text.focus(); } };
   text.onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") submit(); };
   return el("div", { className: "composer" }, q, btn(t("otherPrompt"), () => { pi = pickPrompt(pi); q.textContent = PROMPTS[getLang()][pi]; persist(); }, "link"),
-    text, el("p", { className: "mut hintm", textContent: t("mdHint") }), chips,
+    titleInp, text, el("p", { className: "mut hintm", textContent: t("mdHint") }), chips,
     el("details", { open: !!(d.quote || d.page) }, el("summary", { textContent: t("moreFields") }), quote, page),
     el("div", { className: "row" }, src, info, el("button", { type: "button", className: "btn p sp", textContent: t("saveNote"), onclick: submit })));
 }
 
 const assignSel = (n, sources) => { const s = sel(["", ...sources.map(x => x.id)], v => v ? sources.find(x => x.id === v).title : t("assignTo"), ""); s.onchange = async e => { if (e.target.value) { await save("notes", { ...n, source_id: e.target.value }); render(); } }; return s; };
+
 function noteItem(n, byId, sources = null) {
   const s = byId[n.source_id];
   return el("article", { className: "nt" },
     el("div", { className: "meta" }, el("span", { className: "tag k-" + n.kind, textContent: t("kind." + n.kind) }),
       s ? link(s.title, "#/source/" + s.id, "") : el("span", { className: "mut", textContent: t("inbox") }),
       el("span", { className: "mut", textContent: [n.page ? t("pageShort") + " " + n.page : null, fmtDate(n.created_at)].filter(Boolean).join(" · ") })),
+    n.title ? el("h3", { style: "margin:8px 0 4px;font-size:1.05rem;font-weight:700" }, el("a", { href: "#/viewnote/" + n.id, style: "color:inherit;text-decoration:none", textContent: n.title })) : null,
     n.quote ? el("blockquote", { textContent: n.quote }) : null, md(n.reflection),
     el("div", { className: "row" }, sources ? assignSel(n, sources) : null,
       link(t("edit"), "#/editnote/" + n.id, "link"), btn(t("del"), async () => { if (confirm(t("confirmDelNote"))) { await remove("notes", n.id); render(); } }, "link")));
@@ -112,28 +123,101 @@ async function home() {
         row(t("nav.inbox"), `${inbox} ${t("unsorted")}`, "#/inbox"), row(t("thisWeek"), `${week} ${t("stat.notes").toLowerCase()}`, "#/notes"), el("a", { href: "#/" }, el("span", { textContent: t("review") }), el("span", { className: "mut", textContent: t("soon") })))));
 }
 
+// Trang xem chi tiết một ghi chép (khi nhấp vào tiêu đề trên mobile hoặc link trực tiếp)
+async function noteView(id) {
+  const [n, sources] = await Promise.all([get("notes", id), list("sources")]);
+  if (!n || n.deleted_at) return el("p", { textContent: t("notFound") });
+  const s = n.source_id ? sources.find(x => x.id === n.source_id) : null;
+  return el("section", { className: "narrow" },
+    el("div", { className: "head" },
+      el("div", {},
+        el("div", { className: "meta", style: "margin-bottom:8px" },
+          el("span", { className: "tag k-" + n.kind, textContent: t("kind." + n.kind) }),
+          s ? link(s.title, "#/source/" + s.id, "") : el("span", { className: "mut", textContent: t("inbox") }),
+          el("span", { className: "mut", textContent: [n.page ? t("pageShort") + " " + n.page : null, fmtDate(n.created_at)].filter(Boolean).join(" · ") })),
+        el("h1", { textContent: noteTitleOf(n) }))),
+    el("div", { className: "card" },
+      n.quote ? el("blockquote", { textContent: n.quote }) : null,
+      md(n.reflection),
+      el("div", { className: "row", style: "margin-top:20px;padding-top:12px;border-top:1px solid var(--line2)" },
+        !n.source_id ? assignSel(n, sources) : null,
+        link(t("edit"), "#/editnote/" + n.id, "btn"),
+        btn(t("del"), async () => { if (confirm(t("confirmDelNote"))) { await remove("notes", n.id); location.hash = "#/notes"; } }, "link"),
+        link("← " + t("nav.notes"), "#/notes", "link sp"))));
+}
+
 async function noteEdit(id) {
   const n = await get("notes", id);
   if (!n || n.deleted_at) return el("p", { textContent: t("notFound") });
-  const back = () => { location.hash = n.source_id ? "#/source/" + n.source_id : "#/notes"; };
+  const back = () => { location.hash = "#/viewnote/" + n.id; };
   return el("section", { className: "narrow" }, el("h1", { textContent: t("editNote") }), el("div", { className: "card compose", style: "margin-top:16px" }, await composer({ note: n, after: back })), el("div", { className: "row" }, link(t("cancel"), "#/notes", "link")));
 }
-async function notePage(id) { return el("section", { className: "narrow" }, el("h1", { textContent: t("newNote") }), el("div", { className: "card compose", style: "margin-top:16px" }, await composer({ sourceId: id || null, after: () => { location.hash = id ? "#/source/" + id : "#/"; } }))); }
-
-async function notesPage(mode) {
-  const [sources, all] = await Promise.all([list("sources"), list("notes")]), byId = idMap(sources);
-  const base = mode === "inbox" ? all.filter(n => !n.source_id) : all, box = el("div", { className: "stack" });
-  const paint = () => { const q = norm(query);
-    const items = base.filter(n => (nkind === "all" || n.kind === nkind) && (!q || norm(n.reflection + " " + (n.quote || "") + " " + (byId[n.source_id]?.title || "")).includes(q))).sort(byCreated);
-    box.replaceChildren(...(items.length ? items.map(n => noteItem(n, byId, mode === "inbox" ? sources : null)) : [el("div", { className: "empty" }, el("p", { className: "big", textContent: t("noNotes") }))])); };
-  const search = el("input", { type: "search", placeholder: t("searchNotes"), value: query, oninput: e => { query = e.target.value; paint(); } });
-  paint();
-  return el("section", { className: "narrow" }, el("div", { className: "head" }, el("h1", { textContent: t(mode === "inbox" ? "nav.inbox" : "nav.notes") }), link(t("quickNote"), "#/note", "btn p")),
-    el("div", { className: "tools" }, search, el("div", { className: "seg" }, ["all", ...KINDS].map(k => btn(t(k === "all" ? "f.all" : "kind." + k), () => { nkind = k; render(); }, "chip" + (k === nkind ? " on" : ""))))), box);
-}
+async function notePage(id) { return el("section", { className: "narrow" }, el("h1", { textContent: t("newNote") }), el("div", { className: "card compose", style: "margin-top:16px" }, await composer({ sourceId: id || null, after: () => { location.hash = id ? "#/source/" + id : "#/notes"; } }))); }
 
 const wide = () => matchMedia("(min-width: 1280px)").matches;
-let selId = null;
+let selId = null, selNoteId = null;
+
+// Khung đọc nội dung ghi chép bên phải (Cách B trên màn hình rộng)
+function notePanel(n, byId, sources = null) {
+  const s = byId[n.source_id];
+  return [
+    el("div", { className: "meta" },
+      el("span", { className: "tag k-" + n.kind, textContent: t("kind." + n.kind) }),
+      s ? link(s.title, "#/source/" + s.id, "") : el("span", { className: "mut", textContent: t("inbox") }),
+      el("span", { className: "mut", textContent: [n.page ? t("pageShort") + " " + n.page : null, fmtDate(n.created_at)].filter(Boolean).join(" · ") })),
+    el("h2", { style: "font-size:1.15rem;letter-spacing:0;text-transform:none;color:var(--ink);margin:4px 0", textContent: noteTitleOf(n) }),
+    n.quote ? el("blockquote", { textContent: n.quote }) : null,
+    md(n.reflection),
+    el("div", { className: "row", style: "padding-top:8px;border-top:1px solid var(--line2)" },
+      sources ? assignSel(n, sources) : null,
+      link(t("open"), "#/viewnote/" + n.id, "btn sm"),
+      link(t("edit"), "#/editnote/" + n.id, "btn sm"),
+      btn(t("del"), async () => { if (confirm(t("confirmDelNote"))) { await remove("notes", n.id); render(); } }, "link"))
+  ];
+}
+
+// Trang Ghi chép (#/notes) & Hộp nhận (#/inbox): Hiển thị danh sách Tiêu đề, nhấp vào hiện nội dung (Cách B)
+async function notesPage(mode) {
+  const [sources, all] = await Promise.all([list("sources"), list("notes")]), byId = idMap(sources);
+  const base = mode === "inbox" ? all.filter(n => !n.source_id) : all;
+  const listBox = el("div", { className: "table" }), side = el("aside", { className: "card pn" });
+  const showSide = n => side.replaceChildren(...(n ? notePanel(n, byId, mode === "inbox" ? sources : null) : [el("p", { className: "mut", textContent: t("pickNote") })]));
+  const pickNote = n => { selNoteId = n.id; listBox.querySelectorAll(".trow").forEach(r => r.classList.toggle("sel", r.dataset.id === n.id)); showSide(n); };
+
+  const noteRow = n => {
+    const s = byId[n.source_id];
+    const sub = [s ? s.title : t("inbox"), n.page ? t("pageShort") + " " + n.page : null, fmtDate(n.created_at)].filter(Boolean).join(" · ");
+    const a = el("a", {
+      className: "trow" + (n.id === selNoteId ? " sel" : ""),
+      style: "grid-template-columns:minmax(0,1fr) auto",
+      href: "#/viewnote/" + n.id,
+      onclick: e => { if (wide()) { e.preventDefault(); pickNote(n); } }
+    },
+      el("span", { className: "ttl" }, el("b", { textContent: noteTitleOf(n) }), el("small", { textContent: sub })),
+      el("span", { className: "tag k-" + n.kind, textContent: t("kind." + n.kind) }));
+    a.dataset.id = n.id;
+    return a;
+  };
+
+  const paint = () => {
+    const q = norm(query);
+    const items = base.filter(n => (nkind === "all" || n.kind === nkind) && (!q || norm((n.title || "") + " " + n.reflection + " " + (n.quote || "") + " " + (byId[n.source_id]?.title || "")).includes(q))).sort(byCreated);
+    if (!items.some(n => n.id === selNoteId)) selNoteId = items[0]?.id ?? null;
+    listBox.replaceChildren(...(items.length ? items.map(noteRow) : [el("div", { className: "empty" }, el("p", { className: "big", textContent: t("noNotes") }))]));
+    showSide(items.find(n => n.id === selNoteId));
+  };
+
+  const search = el("input", { type: "search", placeholder: t("searchNotes"), value: query, oninput: e => { query = e.target.value; paint(); } });
+  paint();
+  return el("section", {},
+    el("div", { className: "head" }, el("h1", { textContent: t(mode === "inbox" ? "nav.inbox" : "nav.notes") }), link(t("quickNote"), "#/note", "btn p")),
+    el("div", { className: "split" },
+      el("div", {},
+        el("div", { className: "tools" }, search, el("div", { className: "seg" }, ["all", ...KINDS].map(k => btn(t(k === "all" ? "f.all" : "kind." + k), () => { nkind = k; render(); }, "chip" + (k === nkind ? " on" : ""))))),
+        listBox),
+      side));
+}
+
 function panel(s, notes) {
   const p = pctOf(s), fill = el("i"); if (p != null) fill.style.width = p + "%";
   const ns = notes.filter(n => n.source_id === s.id).sort(byCreated);
@@ -141,7 +225,7 @@ function panel(s, notes) {
     el("span", { className: "badge b-" + s.status, textContent: t("status." + s.status) }),
     s.purpose ? el("div", {}, el("h2", { textContent: t("purposeLbl") }), el("blockquote", { textContent: s.purpose })) : null,
     p == null ? null : el("div", {}, el("h2", { textContent: t("pages") + (s.total_pages ? ` · ${s.current_page ?? 0}/${s.total_pages}` : "") }), el("span", { className: "bar" }, fill)),
-    el("div", {}, el("h2", { textContent: `${t("nav.notes")} (${ns.length})` }), ...(ns.length ? ns.slice(0, 3).map(n => el("div", { className: "nt" }, el("span", { className: "tag k-" + n.kind, textContent: t("kind." + n.kind) }), md(n.reflection))) : [el("p", { className: "mut", textContent: t("noNotes") })])),
+    el("div", {}, el("h2", { textContent: `${t("nav.notes")} (${ns.length})` }), ...(ns.length ? ns.slice(0, 3).map(n => el("div", { className: "nt" }, el("span", { className: "tag k-" + n.kind, textContent: t("kind." + n.kind) }), " ", link(noteTitleOf(n), "#/viewnote/" + n.id, ""))) : [el("p", { className: "mut", textContent: t("noNotes") })])),
     el("div", { className: "row" }, link("+ " + t("addShort"), "#/note/" + s.id, "btn p"), link(t("open"), "#/source/" + s.id, "btn"), link(t("edit"), "#/form/" + s.id, "btn"))];
 }
 async function library() {
@@ -188,7 +272,7 @@ async function trash() {
   const left = r => Math.max(0, 30 - Math.floor((Date.now() - Date.parse(r.deleted_at)) / 864e5));
   const row = ({ n, r }) => el("div", { className: "nt" },
     el("div", { className: "meta" }, el("span", { className: "tag " + (n === "sources" ? "k-question" : "k-insight"), textContent: t(n === "sources" ? "nav.library" : "nav.notes") }), el("span", { className: "mut", textContent: `${fmtDate(r.deleted_at)} · ${t("daysLeft").replace("{n}", left(r))}` })),
-    el("p", { textContent: n === "sources" ? r.title : r.reflection.slice(0, 120) }),
+    el("p", { textContent: n === "sources" ? r.title : noteTitleOf(r) }),
     el("div", { className: "row" }, btn(t("restore"), async () => { await save(n, { ...r, deleted_at: null }); render(); }, "link"),
       btn(t("deleteForever"), async () => { if (confirm(t("confirmForever"))) { await purgeItem(n, r); render(); } }, "link")));
   return el("section", { className: "narrow" }, el("h1", { textContent: t("trash") }), el("p", { className: "mut", textContent: t("trashHint") }),
@@ -253,14 +337,14 @@ async function settingsBase() {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SRC = ["id", "type", "title", "author", "status", "purpose", "started_at", "finished_at", "current_page", "total_pages", "created_at", "updated_at", "deleted_at"];
-const NOTE = ["id", "source_id", "kind", "reflection", "quote", "page", "prompt_key", "created_at", "updated_at", "deleted_at"];
+const NOTE = ["id", "source_id", "kind", "title", "reflection", "quote", "page", "prompt_key", "created_at", "updated_at", "deleted_at"];
 // Kiểm tra nghiêm: bản ghi sai kiểu mà lọt vào sẽ làm đồng bộ lỗi mãi mãi.
 function cleanBackup(d) {
   if (!d || d.app !== "reading-journal" || !Array.isArray(d.sources) || !Array.isArray(d.notes)) throw new Error("format");
   const pick = (r, keys) => Object.fromEntries(keys.filter(k => r && r[k] !== undefined).map(k => [k, r[k]]));
   const date = x => typeof x === "string" && !isNaN(Date.parse(x)), str = v => v == null || typeof v === "string", int = v => v == null || Number.isInteger(v);
   const sources = d.sources.map(r => pick(r, SRC)).filter(r => UUID.test(r.id) && typeof r.title === "string" && r.title.trim() && ["book", "article", "podcast", "other"].includes(r.type) && ["want", "reading", "done"].includes(r.status) && date(r.created_at) && date(r.updated_at) && [r.author, r.purpose, r.started_at, r.finished_at, r.deleted_at].every(str) && int(r.current_page) && int(r.total_pages));
-  const notes = d.notes.map(r => pick(r, NOTE)).filter(r => UUID.test(r.id) && typeof r.reflection === "string" && r.reflection.trim() && KINDS.includes(r.kind) && date(r.created_at) && date(r.updated_at) && (r.source_id == null || UUID.test(r.source_id)) && [r.quote, r.prompt_key, r.deleted_at].every(str) && int(r.page));
+  const notes = d.notes.map(r => pick(r, NOTE)).filter(r => UUID.test(r.id) && typeof r.reflection === "string" && r.reflection.trim() && KINDS.includes(r.kind) && date(r.created_at) && date(r.updated_at) && (r.source_id == null || UUID.test(r.source_id)) && [r.title, r.quote, r.prompt_key, r.deleted_at].every(str) && int(r.page));
   return { sources, notes };
 }
 async function dataPanel() {
@@ -271,7 +355,7 @@ async function dataPanel() {
   const exportJson = async () => { download(`reading-journal-${stamp}.json`, JSON.stringify({ app: "reading-journal", v: 1, exported_at: new Date().toISOString(), sources: await listAll("sources"), notes: await listAll("notes") }, null, 2), "application/json"); done(); };
   const exportMd = async () => {
     const [ss, ns] = await Promise.all([list("sources"), list("notes")]), asc = (a, b) => a.created_at.localeCompare(b.created_at);
-    const fmt = n => `- **${t("kind." + n.kind)}**${n.page ? ` (${t("pageShort")} ${n.page})` : ""} · ${fmtDate(n.created_at)}\n` + (n.quote ? n.quote.split("\n").map(l => "  > " + l).join("\n") + "\n" : "") + n.reflection.split("\n").map(l => "  " + l).join("\n");
+    const fmt = n => `- **${t("kind." + n.kind)}**${n.title ? `: **${n.title}**` : ""}${n.page ? ` (${t("pageShort")} ${n.page})` : ""} · ${fmtDate(n.created_at)}\n` + (n.quote ? n.quote.split("\n").map(l => "  > " + l).join("\n") + "\n" : "") + n.reflection.split("\n").map(l => "  " + l).join("\n");
     const out = [`# ${t("app")}\n`], ids = new Set(ss.map(s => s.id));
     for (const s of ss.sort((a, b) => a.title.localeCompare(b.title))) { out.push(`## ${s.title}\n${[s.author, t("type." + s.type), t("status." + s.status)].filter(Boolean).join(" · ")}\n`); if (s.purpose) out.push(`> ${t("purposeLbl")}: ${s.purpose}\n`); out.push(...ns.filter(n => n.source_id === s.id).sort(asc).map(fmt), ""); }
     const loose = ns.filter(n => !ids.has(n.source_id)).sort(asc); if (loose.length) out.push(`## ${t("inbox")}\n`, ...loose.map(fmt));
@@ -292,8 +376,8 @@ async function dataPanel() {
     el("p", { className: "mut", textContent: `${t("lastExport")}: ${le ? fmtDate(le) : t("never")}` }), msg);
 }
 async function settings() { const sec = await settingsBase(); sec.append(await dataPanel()); return sec; }
-const pages = { home, library, source, form, settings, login: settings, note: notePage, editnote: noteEdit, trash, notes: () => notesPage(), inbox: () => notesPage("inbox") };
-const NAVMAP = { home: "#/", note: "#/", editnote: "#/notes", trash: "#/settings", library: "#/library", source: "#/library", form: "#/library", notes: "#/notes", inbox: "#/inbox", settings: "#/settings", login: "#/settings" };
+const pages = { home, library, source, form, settings, login: settings, note: notePage, editnote: noteEdit, viewnote: noteView, trash, notes: () => notesPage(), inbox: () => notesPage("inbox") };
+const NAVMAP = { home: "#/", note: "#/", editnote: "#/notes", viewnote: "#/notes", trash: "#/settings", library: "#/library", source: "#/library", form: "#/library", notes: "#/notes", inbox: "#/inbox", settings: "#/settings", login: "#/settings" };
 async function render() {
   const [, page, id] = location.hash.split("/");
   try { root.replaceChildren(await (pages[page] || home)(id)); }
@@ -311,9 +395,9 @@ addEventListener("hashchange", render);
 addEventListener("sync-status", e => {
   sync_state = e.detail; paintStatus();
   const page = location.hash.split("/")[1];
-  if (e.detail.state === "synced" && !["form", "note", "settings", "login"].includes(page)) softRender();
+  if (e.detail.state === "synced" && !["form", "note", "editnote", "settings", "login"].includes(page)) softRender();
 });
-addEventListener("auth-change", () => { setTimeout(sync, 0); const pg = location.hash.split("/")[1]; if (!["form", "note"].includes(pg)) softRender(); });
+addEventListener("auth-change", () => { setTimeout(sync, 0); const pg = location.hash.split("/")[1]; if (!["form", "note", "editnote"].includes(pg)) softRender(); });
 document.getElementById("gsearch").onsubmit = e => { e.preventDefault(); query = document.getElementById("gq").value.trim(); if (location.hash === "#/notes") render(); else location.hash = "#/notes"; };
 document.querySelectorAll("[data-lang]").forEach(b => b.onclick = () => { setLang(b.dataset.lang); paintStatus(); render(); });
 apply(); paintStatus(); render(); initSync(); setTimeout(autoPurge, 5000);
